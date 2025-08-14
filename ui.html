@@ -1,0 +1,340 @@
+<!DOCTYPE html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>Export with URL</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+    <style>
+      body {
+        margin: 0;
+        padding: 20px;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
+          sans-serif;
+        font-size: 14px;
+        background-color: #ffffff;
+      }
+
+      .container {
+        display: flex;
+        flex-direction: column;
+        gap: 16px;
+        height: 100%;
+      }
+
+      .title {
+        font-size: 16px;
+        font-weight: 600;
+        color: #333;
+        margin-bottom: 8px;
+      }
+
+      .description {
+        color: #666;
+        font-size: 12px;
+        line-height: 1.4;
+        margin-bottom: 16px;
+      }
+
+      .button {
+        background-color: #0066ff;
+        color: white;
+        border: none;
+        border-radius: 6px;
+        padding: 12px 24px;
+        font-size: 14px;
+        font-weight: 500;
+        cursor: pointer;
+        transition: background-color 0.2s;
+      }
+
+      .button:hover {
+        background-color: #0052cc;
+      }
+
+      .button:active {
+        background-color: #003d99;
+      }
+
+      .button:disabled {
+        background-color: #ccc;
+        cursor: not-allowed;
+      }
+
+      .button-secondary {
+        background-color: transparent;
+        color: #666;
+        border: 1px solid #ddd;
+      }
+
+      .button-secondary:hover {
+        background-color: #f5f5f5;
+        color: #333;
+      }
+
+      .buttons {
+        display: flex;
+        gap: 8px;
+        margin-top: auto;
+      }
+
+      .status {
+        font-size: 12px;
+        color: #666;
+        font-style: italic;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="container">
+      <div class="title">Export with URL</div>
+      <div class="description">
+        Sélectionnez un ou plusieurs calques contenant une URL dans leur nom
+        (ex: "Hero - https://example.com") puis cliquez sur "Exporter les
+        images" pour télécharger les fichiers avec des noms basés sur les URLs.
+      </div>
+
+      <div id="status" class="status" style="display: none">
+        Prêt à exporter...
+      </div>
+
+      <div class="buttons">
+        <button id="export-btn" class="button">Exporter les images</button>
+        <button id="cancel-btn" class="button button-secondary">Annuler</button>
+      </div>
+    </div>
+
+    <script>
+      // Get DOM elements
+      const exportBtn = document.getElementById("export-btn");
+      const cancelBtn = document.getElementById("cancel-btn");
+      const status = document.getElementById("status");
+
+      let exportQueue = [];
+      let currentNodeIndex = 0;
+      let isExporting = false;
+
+      // Add event listeners
+      exportBtn.addEventListener("click", () => {
+        // Show status
+        status.style.display = "block";
+        status.textContent = "Préparation de l'export séquentiel...";
+        exportBtn.disabled = true;
+
+        // Send message to code.js
+        parent.postMessage({ pluginMessage: { type: "export-image" } }, "*");
+      });
+
+      cancelBtn.addEventListener("click", () => {
+        parent.postMessage({ pluginMessage: { type: "cancel" } }, "*");
+      });
+
+      // Listen for messages from code.js
+      window.onmessage = (event) => {
+        const msg = event.data.pluginMessage;
+
+        if (msg.type === "duplicate-urls-warning") {
+          showDuplicateWarning(msg.duplicateUrls, msg.totalSelection);
+        }
+
+        if (msg.type === "start-sequential-export") {
+          exportQueue = msg.nodes;
+          currentNodeIndex = 0;
+          isExporting = true;
+
+          status.style.display = "block";
+          status.innerHTML = `
+            🔄 Export séquentiel de ${exportQueue.length} image(s)<br>
+            Chaque image s'ouvrira dans une popup pour que vous puissiez l'enregistrer.
+          `;
+
+          // Démarrer l'export du premier élément
+          exportNextNode();
+        }
+
+        if (msg.type === "download-single") {
+          downloadSingleFile(msg.filename, msg.bytes);
+        }
+
+        if (msg.type === "node-exported") {
+          // Un nœud a été exporté avec succès, passer au suivant
+          currentNodeIndex++;
+
+          if (currentNodeIndex < exportQueue.length) {
+            // Attendre un peu avant le prochain export
+            setTimeout(() => {
+              exportNextNode();
+            }, 1000);
+          } else {
+            // Tous les exports sont terminés
+            status.innerHTML = `
+              <span style="color: green;">✅ Export terminé !</span><br>
+              ${exportQueue.length} image(s) exportée(s) avec succès.
+            `;
+            exportBtn.disabled = false;
+            isExporting = false;
+          }
+        }
+
+        if (msg.type === "export-error") {
+          status.innerHTML = `
+            <span style="color: red;">❌ Erreur:</span><br>
+            ${msg.message}
+          `;
+
+          // Proposer de continuer avec le prochain élément
+          setTimeout(() => {
+            if (
+              confirm(
+                `Erreur avec l'élément ${currentNodeIndex + 1}/${
+                  exportQueue.length
+                }. Continuer avec le suivant ?`
+              )
+            ) {
+              currentNodeIndex++;
+              if (currentNodeIndex < exportQueue.length) {
+                exportNextNode();
+              } else {
+                exportBtn.disabled = false;
+                isExporting = false;
+              }
+            } else {
+              exportBtn.disabled = false;
+              isExporting = false;
+            }
+          }, 1000);
+        }
+
+        if (msg.type === "error") {
+          status.innerHTML = `
+            <span style="color: red;">❌ Erreur:</span><br>
+            ${msg.message}
+          `;
+          exportBtn.disabled = false;
+        }
+
+        if (msg.type === "reset") {
+          status.style.display = "none";
+          status.style.color = "#666";
+          exportBtn.disabled = false;
+        }
+      };
+
+      function exportNextNode() {
+        if (currentNodeIndex >= exportQueue.length) return;
+
+        const currentNode = exportQueue[currentNodeIndex];
+
+        status.innerHTML = `
+          🔄 Export ${currentNode.index}/${currentNode.total}<br>
+          Élément: <strong>${currentNode.name}</strong><br>
+          Une popup va s'ouvrir pour télécharger l'image.
+        `;
+
+        // Demander l'export de ce nœud
+        parent.postMessage(
+          {
+            pluginMessage: {
+              type: "export-next-node",
+              nodeId: currentNode.id,
+            },
+          },
+          "*"
+        );
+      }
+
+      // Function to download a single file immediately
+      function downloadSingleFile(filename, bytesArray) {
+        try {
+          // Convert bytes array back to Uint8Array
+          const bytes = new Uint8Array(bytesArray);
+
+          // Create blob and download link
+          const blob = new Blob([bytes], { type: "image/png" });
+          const url = URL.createObjectURL(blob);
+
+          // Create download link
+          const link = document.createElement("a");
+          link.href = url;
+          link.download = filename;
+          link.style.display = "none";
+
+          // Trigger download
+          document.body.appendChild(link);
+          link.click();
+          document.body.removeChild(link);
+
+          // Clean up immediately
+          URL.revokeObjectURL(url);
+
+          console.log(`Téléchargé: ${filename}`);
+
+          // Clear bytes from memory
+          bytesArray.length = 0;
+        } catch (error) {
+          console.error("Error downloading file:", error);
+          status.innerHTML = `
+            <span style="color: red;">Erreur téléchargement: ${filename}</span>
+          `;
+
+          setTimeout(() => {
+            status.style.color = "#666";
+          }, 2000);
+        }
+      }
+
+      function showDuplicateWarning(duplicateUrls, totalSelection) {
+        status.style.display = "block";
+        status.innerHTML = `
+          <div style="color: orange; margin-bottom: 10px;">
+            ⚠️ <strong>URLs identiques détectées !</strong>
+          </div>
+          <div style="margin-bottom: 10px;">
+            ${
+              duplicateUrls.length
+            } URL(s) apparaissent plusieurs fois dans votre sélection de ${totalSelection} éléments :
+          </div>
+          <div style="font-size: 11px; background: #f5f5f5; padding: 8px; border-radius: 4px; margin-bottom: 10px; max-height: 100px; overflow-y: auto;">
+            ${duplicateUrls
+              .map(
+                (url) =>
+                  `• ${url.length > 50 ? url.substring(0, 50) + "..." : url}`
+              )
+              .join("<br>")}
+          </div>
+          <div style="margin-bottom: 10px;">
+            Les fichiers avec des URLs identiques seront automatiquement renommés avec /photo/1, /photo/2, etc.
+          </div>
+          <div style="display: flex; gap: 8px;">
+            <button id="continue-btn" class="button" style="flex: 1; font-size: 12px;">
+              Continuer avec renommage auto
+            </button>
+            <button id="cancel-export-btn" class="button button-secondary" style="flex: 1; font-size: 12px;">
+              Annuler et modifier
+            </button>
+          </div>
+        `;
+
+        // Ajouter les event listeners pour les nouveaux boutons
+        document
+          .getElementById("continue-btn")
+          .addEventListener("click", () => {
+            parent.postMessage(
+              {
+                pluginMessage: { type: "continue-with-duplicates" },
+              },
+              "*"
+            );
+          });
+
+        document
+          .getElementById("cancel-export-btn")
+          .addEventListener("click", () => {
+            status.style.display = "none";
+            exportBtn.disabled = false;
+          });
+
+        exportBtn.disabled = true;
+      }
+    </script>
+  </body>
+</html>
